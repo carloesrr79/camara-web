@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Cámara Web</title>
+<style>
+  :root { --bg:#111; --fg:#fff; --acc:#2e7dff; --ok:#1db954; --err:#e5484d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  #view { flex:1; position:relative; overflow:hidden; background:#000; }
+  video, #preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #preview { display:none; }
+  #bar { display:flex; align-items:center; justify-content:space-around; gap:12px;
+    padding:16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  button { border:0; border-radius:999px; background:#2a2a2a; color:var(--fg);
+    font-size:16px; padding:12px 18px; cursor:pointer; }
+  button:disabled { opacity:.4; }
+  #shoot { width:72px; height:72px; padding:0; background:#fff; border:5px solid #888; }
+  #send { background:var(--acc); }
+  #status { position:absolute; left:16px; right:16px; top:calc(16px + env(safe-area-inset-top));
+    padding:10px 14px; border-radius:10px; background:rgba(0,0,0,.6); font-size:14px;
+    display:none; text-align:center; }
+  #status.ok { background:var(--ok); } #status.err { background:var(--err); }
+  dialog { background:#1d1d1d; color:var(--fg); border:0; border-radius:14px; width:min(92vw,480px); }
+  dialog input { width:100%; padding:10px; font-size:15px; border-radius:8px; border:1px solid #444;
+    background:#111; color:var(--fg); margin:8px 0 14px; }
+  label { font-size:14px; color:#bbb; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="view">
+    <video id="video" autoplay playsinline muted></video>
+    <img id="preview" alt="Foto tomada">
+    <div id="status"></div>
+  </div>
+  <div id="bar">
+    <button id="cfg" title="Configurar">⚙️</button>
+    <button id="flip" title="Cambiar cámara">🔄</button>
+    <button id="shoot" title="Tomar foto" aria-label="Tomar foto"></button>
+    <button id="retake" style="display:none">Repetir</button>
+    <button id="send" style="display:none">Guardar</button>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 style="margin-top:0">Configuración</h3>
+    <label for="url">Dirección web donde se guardan las fotos</label>
+    <input id="url" type="url" placeholder="https://script.google.com/macros/s/.../exec">
+    <label for="key">Clave (opcional)</label>
+    <input id="key" type="text" placeholder="la misma que en el servidor">
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button value="cancel">Cancelar</button>
+      <button id="save" value="ok" style="background:var(--acc)">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+// ====== DIRECCIÓN WEB PREDETERMINADA ======
+// Pon aquí tu URL para que venga fija. También se puede cambiar desde ⚙️.
+const DEFAULT_UPLOAD_URL = "";
+const DEFAULT_KEY = "";
+// ==========================================
+
+const $ = id => document.getElementById(id);
+const video = $("video"), preview = $("preview"), statusEl = $("status");
+let stream = null, facing = "environment", photoBlob = null;
+
+function store(k, v) { try { v === undefined ? 0 : localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
+const getUrl = () => store("uploadUrl") || DEFAULT_UPLOAD_URL;
+const getKey = () => store("uploadKey") || DEFAULT_KEY;
+
+function say(msg, cls = "", ms = 0) {
+  statusEl.textContent = msg; statusEl.className = cls; statusEl.style.display = msg ? "block" : "none";
+  if (ms) setTimeout(() => { if (statusEl.textContent === msg) say(""); }, ms);
+}
+
+async function startCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (!navigator.mediaDevices?.getUserMedia) { say("Este navegador no permite usar la cámara (requiere HTTPS).", "err"); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false
+    });
+    video.srcObject = stream; say("");
+  } catch (e) { say("No se pudo abrir la cámara: " + e.message, "err"); }
+}
+
+function takePhoto() {
+  if (!video.videoWidth) return;
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext("2d").drawImage(video, 0, 0);
+  c.toBlob(b => {
+    photoBlob = b;
+    preview.src = URL.createObjectURL(b);
+    preview.style.display = "block"; video.style.display = "none";
+    setMode(true);
+  }, "image/jpeg", 0.9);
+}
+
+function setMode(review) {
+  $("shoot").style.display = review ? "none" : "";
+  $("flip").style.display = review ? "none" : "";
+  $("retake").style.display = review ? "" : "none";
+  $("send").style.display = review ? "" : "none";
+}
+
+function retake() {
+  photoBlob = null; preview.style.display = "none"; video.style.display = ""; setMode(false); say("");
+}
+
+const toBase64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(",")[1]); f.readAsDataURL(b); });
+
+async function upload() {
+  const url = getUrl();
+  if (!url) { say("Primero configura la dirección web (⚙️).", "err"); $("dlg").showModal(); return; }
+  $("send").disabled = true; say("Enviando…");
+  const name = "foto_" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
+  // Se envía como text/plain para evitar el "preflight" CORS (funciona con Google Apps Script).
+  const body = JSON.stringify({ name, mimeType: "image/jpeg", key: getKey(), data: await toBase64(photoBlob) });
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body });
+    let info = {}; try { info = await res.json(); } catch {}
+    if (!res.ok || info.ok === false) throw new Error(info.error || ("HTTP " + res.status));
+    say("✅ Foto guardada: " + name, "ok", 2500); retake();
+  } catch (e) {
+    say("❌ Error al guardar: " + e.message, "err");
+  } finally { $("send").disabled = false; }
+}
+
+$("shoot").onclick = takePhoto;
+$("retake").onclick = retake;
+$("send").onclick = upload;
+$("flip").onclick = () => { facing = facing === "environment" ? "user" : "environment"; startCamera(); };
+$("cfg").onclick = () => { $("url").value = getUrl(); $("key").value = getKey(); $("dlg").showModal(); };
+$("save").onclick = () => { store("uploadUrl", $("url").value.trim()); store("uploadKey", $("key").value.trim()); };
+
+startCamera();
+</script>
+</body>
+</html>
