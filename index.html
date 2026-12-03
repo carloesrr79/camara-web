@@ -6,26 +6,50 @@
 <meta name="theme-color" content="#111111">
 <title>Cámara Web</title>
 <style>
-  :root { --bg:#111; --fg:#fff; --acc:#2e7dff; --ok:#1db954; --err:#e5484d; }
+  :root { --bg:#111; --fg:#fff; --acc:#2e7dff; --ok:#1db954; --err:#e5484d; --zoom:#ffd60a; }
   * { box-sizing:border-box; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
     font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  .hide { display:none !important; }
   #app { display:flex; flex-direction:column; height:100%; }
   #view { flex:1; position:relative; overflow:hidden; background:#000; }
   video, #preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
-  #preview { display:none; }
+  video { transform-origin:center; transition:transform .15s; }
+  #preview { object-fit:contain; background:#000; }
   #bar { display:flex; align-items:center; justify-content:space-around; gap:10px;
     padding:16px 16px calc(16px + env(safe-area-inset-bottom)); }
   #bar.review button { flex:1 1 0; min-width:0; padding:14px 6px; white-space:nowrap; }
   button { border:0; border-radius:999px; background:#2a2a2a; color:var(--fg);
     font-size:16px; padding:12px 18px; cursor:pointer; }
   button:disabled { opacity:.4; }
-  #shoot { width:72px; height:72px; padding:0; background:#fff; border:5px solid #888; }
+  #shoot { width:72px; height:72px; padding:0; background:#fff; border:5px solid #888; flex:none; }
+  #shoot:active { transform:scale(.94); }
   #send { background:var(--acc); }
   #status { position:absolute; left:16px; right:16px; top:calc(16px + env(safe-area-inset-top));
-    padding:10px 14px; border-radius:10px; background:rgba(0,0,0,.6); font-size:14px;
-    display:none; text-align:center; }
+    padding:10px 14px; border-radius:10px; background:rgba(0,0,0,.7); font-size:14px;
+    display:none; text-align:center; z-index:5; }
   #status.ok { background:var(--ok); } #status.err { background:var(--err); }
+
+  /* Zoom */
+  #zoom { position:absolute; left:50%; bottom:16px; transform:translateX(-50%); display:flex; gap:6px;
+    padding:5px; border-radius:999px; background:rgba(0,0,0,.45); z-index:3; }
+  #zoom button { width:40px; height:40px; padding:0; font-size:13px; font-weight:600;
+    background:rgba(40,40,40,.85); color:#fff; }
+  #zoom button.on { color:var(--zoom); width:46px; height:46px; margin:-3px 0; font-size:14px; }
+
+  /* Lista de fotos */
+  #strip { position:absolute; left:0; right:0; bottom:0; padding:10px 12px 12px;
+    background:linear-gradient(transparent, rgba(0,0,0,.8)); z-index:3; }
+  #stripHead { display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-bottom:8px; }
+  #clear { padding:6px 12px; font-size:13px; background:rgba(60,60,60,.9); }
+  #thumbs { display:flex; gap:8px; overflow-x:auto; scrollbar-width:none; }
+  .thumb { position:relative; flex:none; width:60px; height:60px; border-radius:8px; overflow:hidden;
+    border:2px solid transparent; padding:0; background:#222; }
+  .thumb.sel { border-color:var(--fg); }
+  .thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .del { position:absolute; top:2px; right:2px; width:20px; height:20px; padding:0; font-size:12px;
+    line-height:20px; background:rgba(0,0,0,.75); }
+
   dialog { background:#1d1d1d; color:var(--fg); border:0; border-radius:14px; width:min(92vw,480px); }
   dialog input { width:100%; padding:10px; font-size:15px; border-radius:8px; border:1px solid #444;
     background:#111; color:var(--fg); margin:8px 0 14px; }
@@ -36,18 +60,25 @@
 <div id="app">
   <div id="view">
     <video id="video" autoplay playsinline muted></video>
-    <img id="preview" alt="Foto tomada">
+    <img id="preview" class="hide" alt="Foto seleccionada">
     <div id="status"></div>
+    <div id="zoom" class="hide" aria-label="Zoom"></div>
+    <div id="strip" class="hide">
+      <div id="stripHead"><span id="count"></span><button id="clear">Vaciar</button></div>
+      <div id="thumbs"></div>
+    </div>
   </div>
   <div id="bar">
-    <button id="cfg" title="Configurar">⚙️</button>
-    <button id="flip" title="Cambiar cámara">🔄</button>
+    <button id="cfg" title="Configurar" aria-label="Configurar">⚙️</button>
+    <button id="gallery" title="Elegir fotos guardadas" aria-label="Elegir fotos guardadas">🖼️</button>
     <button id="shoot" title="Tomar foto" aria-label="Tomar foto"></button>
-    <button id="retake" style="display:none">Repetir</button>
-    <button id="share" style="display:none">Compartir</button>
-    <button id="send" style="display:none">⬆️ Enviar</button>
+    <button id="flip" title="Cambiar cámara" aria-label="Cambiar cámara">🔄</button>
+    <button id="more" class="hide">➕ Más</button>
+    <button id="share" class="hide">Compartir</button>
+    <button id="send" class="hide">⬆️ Enviar</button>
   </div>
 </div>
+<input id="pick" type="file" accept="image/*" multiple class="hide">
 
 <dialog id="dlg">
   <form method="dialog">
@@ -72,9 +103,12 @@ const DEFAULT_KEY = "";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), preview = $("preview"), statusEl = $("status");
-let stream = null, facing = "environment", photoBlob = null;
+const show = (el, on) => el.classList.toggle("hide", !on);
 
-function store(k, v) { try { v === undefined ? 0 : localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
+let stream = null, facing = "environment", deviceId = null;
+let photos = [], current = 0, seq = 0;
+
+function store(k, v) { try { if (v !== undefined) localStorage.setItem(k, v); return localStorage.getItem(k); } catch { return null; } }
 const getUrl = () => store("uploadUrl") || DEFAULT_UPLOAD_URL;
 const getKey = () => store("uploadKey") || DEFAULT_KEY;
 
@@ -83,88 +117,216 @@ function say(msg, cls = "", ms = 0) {
   if (ms) setTimeout(() => { if (statusEl.textContent === msg) say(""); }, ms);
 }
 
+// ---------------- Cámara ----------------
 async function startCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (!navigator.mediaDevices?.getUserMedia) { say("Este navegador no permite usar la cámara (requiere HTTPS).", "err"); return; }
+  const v = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  if (deviceId) v.deviceId = { exact: deviceId }; else v.facingMode = { ideal: facing };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false
-    });
+    stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false });
     video.srcObject = stream; say("");
-  } catch (e) { say("No se pudo abrir la cámara: " + e.message, "err"); }
+    await setupZoom();
+  } catch (e) {
+    if (deviceId) { deviceId = null; return startCamera(); }   // si falla el gran angular, vuelve a la normal
+    say("No se pudo abrir la cámara: " + e.message, "err");
+  }
+}
+
+// ---------------- Zoom ----------------
+// 0.6× usa la cámara gran angular si el móvil la ofrece al navegador.
+// 1×, 2×, 3×, 5× (y 10×) usan el zoom de la cámara si existe; si no, zoom digital (recorte).
+const LEVELS = [0.6, 1, 2, 3, 5, 10];
+let ultraId = null, mainZoom = null, zoomLevel = 1, digital = 1;
+
+const track = () => stream?.getVideoTracks()[0];
+const onUltra = () => !!deviceId && deviceId === ultraId;
+
+async function setupZoom() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+    const u = cams.find(d => /ultra|gran angular|0[.,]5/i.test(d.label));
+    ultraId = u ? u.deviceId : null;
+  } catch { ultraId = null; }
+  if (!onUltra()) {
+    const caps = track()?.getCapabilities?.() || {};
+    mainZoom = caps.zoom ? { min: caps.zoom.min, max: caps.zoom.max } : null;
+  }
+  renderZoom();
+}
+
+function availableLevels() {
+  if (facing !== "environment") return [];
+  return LEVELS.filter(z => {
+    if (z < 1) return !!ultraId || (mainZoom && mainZoom.min <= z);
+    if (z === 10) return mainZoom && mainZoom.max >= 10;
+    return true;
+  });
+}
+
+function renderZoom() {
+  const levels = availableLevels();
+  const box = $("zoom"); box.innerHTML = "";
+  levels.forEach(z => {
+    const b = document.createElement("button");
+    const on = z === zoomLevel;
+    b.className = on ? "on" : "";
+    b.textContent = (z < 1 ? String(z).replace(/^0/, "") : z) + (on ? "×" : "");
+    b.setAttribute("aria-label", "Zoom " + z + "×");
+    b.onclick = () => setZoom(z);
+    box.appendChild(b);
+  });
+  show(box, levels.length > 1 && !photos.length);
+}
+
+async function applyNative(z) {
+  try { await track().applyConstraints({ advanced: [{ zoom: z }] }); return true; } catch { return false; }
+}
+function setDigital(z) { digital = z; video.style.transform = z > 1 ? `scale(${z})` : ""; }
+
+async function setZoom(z) {
+  zoomLevel = z;
+  if (z < 1) {
+    setDigital(1);
+    if (!onUltra() && mainZoom && mainZoom.min <= z && await applyNative(z)) return renderZoom();
+    if (ultraId && !onUltra()) { deviceId = ultraId; await startCamera(); }
+    return renderZoom();
+  }
+  if (onUltra()) { deviceId = null; await startCamera(); }
+  if (mainZoom && z >= mainZoom.min && z <= mainZoom.max && await applyNative(z)) setDigital(1);
+  else { if (mainZoom) await applyNative(Math.max(1, mainZoom.min)); setDigital(z); }
+  renderZoom();
+}
+
+// ---------------- Fotos ----------------
+const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
+const photoName = (ext = "jpg") => `foto_${stamp()}_${++seq}.${ext}`;
+
+function addPhoto(blob, name) {
+  photos.push({ blob, name: name || photoName(), url: URL.createObjectURL(blob) });
+  current = photos.length - 1;
 }
 
 function takePhoto() {
-  if (!video.videoWidth) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return;
   const c = document.createElement("canvas");
-  c.width = video.videoWidth; c.height = video.videoHeight;
-  c.getContext("2d").drawImage(video, 0, 0);
-  c.toBlob(b => {
-    photoBlob = b;
-    preview.src = URL.createObjectURL(b);
-    preview.style.display = "block"; video.style.display = "none";
-    setMode(true);
-  }, "image/jpeg", 0.9);
+  c.width = vw; c.height = vh;
+  const sw = vw / digital, sh = vh / digital;   // con zoom digital se recorta el centro
+  c.getContext("2d").drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, vw, vh);
+  c.toBlob(b => { addPhoto(b); showReview(); }, "image/jpeg", 0.9);
+}
+
+function pickFiles(files) {
+  [...files].filter(f => f.type.startsWith("image/") || !f.type).forEach(f => {
+    const ext = (f.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+    addPhoto(f, photoName(ext));
+  });
+  $("pick").value = "";
+  if (photos.length) showReview();
+}
+
+function removePhoto(i) {
+  URL.revokeObjectURL(photos[i].url);
+  photos.splice(i, 1);
+  current = Math.min(current, photos.length - 1);
+}
+function clearPhotos() { while (photos.length) removePhoto(0); showCamera(); }
+
+function showReview() {
+  if (!photos.length) return showCamera();
+  preview.src = photos[current].url;
+  show(preview, true); show(video, false); show($("strip"), true); show($("zoom"), false);
+  $("count").textContent = photos.length === 1 ? "1 foto" : photos.length + " fotos";
+  const t = $("thumbs"); t.innerHTML = "";
+  photos.forEach((p, i) => {
+    const d = document.createElement("div");
+    d.className = "thumb" + (i === current ? " sel" : "");
+    d.innerHTML = `<img src="${p.url}" alt="Foto ${i + 1}"><button class="del" aria-label="Quitar foto ${i + 1}">✕</button>`;
+    d.querySelector("img").onclick = () => { current = i; showReview(); };
+    d.querySelector(".del").onclick = () => { removePhoto(i); showReview(); };
+    t.appendChild(d);
+  });
+  setMode(true);
+}
+
+function showCamera() {
+  show(preview, false); show(video, true); show($("strip"), false);
+  setMode(false); renderZoom();
 }
 
 function setMode(review) {
-  $("shoot").style.display = review ? "none" : "";
-  $("flip").style.display = review ? "none" : "";
-  $("cfg").style.display = review ? "none" : "";
+  ["cfg", "gallery", "shoot", "flip"].forEach(id => show($(id), !review));
+  ["more", "share", "send"].forEach(id => show($(id), review));
   $("bar").classList.toggle("review", review);
-  $("retake").style.display = review ? "" : "none";
-  $("send").style.display = review ? "" : "none";
-  $("share").style.display = review ? "" : "none";
 }
 
-const photoName = () => "foto_" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
-
-async function sharePhoto() {
-  const file = new File([photoBlob], photoName(), { type: "image/jpeg" });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+// ---------------- Compartir ----------------
+async function sharePhotos() {
+  const files = photos.map(p => new File([p.blob], p.name, { type: p.blob.type || "image/jpeg" }));
+  if (navigator.canShare && navigator.canShare({ files })) {
     try {
-      await navigator.share({ files: [file], title: file.name });
-      say("✅ Foto compartida", "ok", 2000);
+      await navigator.share({ files });
+      say(files.length === 1 ? "✅ Foto compartida" : `✅ ${files.length} fotos compartidas`, "ok", 2500);
+      clearPhotos();
     } catch (e) {
       if (e.name !== "AbortError") say("❌ No se pudo compartir: " + e.message, "err");
     }
   } else {
-    // Sin soporte para compartir archivos (p. ej. en el PC): se descarga la foto.
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-    say("Este navegador no permite compartir; la foto se ha descargado.", "", 3000);
+    files.forEach(f => { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); });
+    say("Este navegador no permite compartir; las fotos se han descargado.", "", 3000);
   }
 }
 
-function retake() {
-  photoBlob = null; preview.style.display = "none"; video.style.display = ""; setMode(false); say("");
-}
-
+// ---------------- Enviar a la dirección web ----------------
 const toBase64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(",")[1]); f.readAsDataURL(b); });
+const BAD_URL = "Esa dirección no acepta fotos. Pon en ⚙️ la URL del receptor que termina en /exec (no sirve una página de SharePoint u OneDrive). Para OneDrive usa Compartir.";
 
 async function upload() {
   const url = getUrl();
-  if (!url) { say("Primero configura la dirección web (⚙️).", "err"); $("dlg").showModal(); return; }
-  $("send").disabled = true; say("Enviando…");
-  const name = photoName();
-  // Se envía como text/plain para evitar el "preflight" CORS (funciona con Google Apps Script).
-  const body = JSON.stringify({ name, mimeType: "image/jpeg", key: getKey(), data: await toBase64(photoBlob) });
+  if (!url) { say("Primero configura la dirección web (⚙️).", "err"); openCfg(); return; }
+  if (/sharepoint\.com|onedrive\.|1drv\.ms|drive\.google\.com/i.test(url)) { say(BAD_URL, "err"); return; }
+  const total = photos.length; let sent = 0;
+  ["send", "share", "more"].forEach(id => $(id).disabled = true);
   try {
-    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body });
-    let info = {}; try { info = await res.json(); } catch {}
-    if (!res.ok || info.ok === false) throw new Error(info.error || ("HTTP " + res.status));
-    say("✅ Foto guardada: " + name, "ok", 2500); retake();
+    while (photos.length) {
+      const p = photos[0];
+      say(total === 1 ? "Enviando…" : `Enviando ${sent + 1} de ${total}…`);
+      const body = JSON.stringify({ name: p.name, mimeType: p.blob.type || "image/jpeg", key: getKey(), data: await toBase64(p.blob) });
+      let res;
+      try {
+        // text/plain evita el "preflight" CORS (funciona con Google Apps Script).
+        res = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body });
+      } catch { throw new Error(BAD_URL); }
+      let info = {}; try { info = await res.json(); } catch {}
+      if (!res.ok || info.ok === false) throw new Error(info.error || ("el servidor respondió " + res.status));
+      removePhoto(0); sent++;
+    }
+    say(total === 1 ? "✅ Foto guardada" : `✅ ${total} fotos guardadas`, "ok", 2500);
+    showCamera();
   } catch (e) {
-    say("❌ Error al guardar: " + e.message, "err");
-  } finally { $("send").disabled = false; }
+    say((sent ? `Se enviaron ${sent} de ${total}. ` : "") + "❌ " + e.message, "err");
+    showReview();
+  } finally {
+    ["send", "share", "more"].forEach(id => $(id).disabled = false);
+  }
 }
 
+// ---------------- Configuración ----------------
+function openCfg() { $("url").value = getUrl(); $("key").value = getKey(); $("dlg").showModal(); }
+
 $("shoot").onclick = takePhoto;
-$("retake").onclick = retake;
+$("gallery").onclick = () => $("pick").click();
+$("pick").onchange = e => pickFiles(e.target.files);
+$("more").onclick = showCamera;
+$("clear").onclick = clearPhotos;
+$("share").onclick = sharePhotos;
 $("send").onclick = upload;
-$("share").onclick = sharePhoto;
-$("flip").onclick = () => { facing = facing === "environment" ? "user" : "environment"; startCamera(); };
-$("cfg").onclick = () => { $("url").value = getUrl(); $("key").value = getKey(); $("dlg").showModal(); };
+$("flip").onclick = () => {
+  facing = facing === "environment" ? "user" : "environment";
+  deviceId = null; zoomLevel = 1; setDigital(1); startCamera();
+};
+$("cfg").onclick = openCfg;
 $("save").onclick = () => { store("uploadUrl", $("url").value.trim()); store("uploadKey", $("key").value.trim()); };
 
 startCamera();
